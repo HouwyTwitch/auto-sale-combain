@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# Файлы Windows хранятся как есть: CRLF и BOM нужны cmd.exe и PowerShell 5.1.
+*.bat -text
+*.ps1 -text
+*.ico binary
