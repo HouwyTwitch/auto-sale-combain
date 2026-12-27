@@ -45,5 +45,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
-      - run: shellcheck -S warning install.sh tests/ubuntu_install.sh
-      - run: tests/ubuntu_install.sh
+      - run: shellcheck -S warning install.sh tests/linux_install.sh
+      - run: tests/linux_install.sh
+
+  # Debian с работающим systemd; без curl и sudo, как после минимальной установки.
+  debian-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ["12", "13"]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - run: |
+          docker build -t debian-systemd - <<'EOF'
+          FROM debian:${{ matrix.debian }}
+          RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv iproute2 procps
+          CMD ["/sbin/init"]
+          EOF
+          docker run -d --name box --privileged --cgroupns=host --tmpfs /run --tmpfs /tmp \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v "$PWD:/src:ro" debian-systemd
+          timeout 60 docker exec box sh -c 'until systemctl list-units >/dev/null 2>&1; do sleep 1; done'
+          ! docker exec box sh -c 'command -v curl || command -v sudo'
+          docker exec -e CI=1 -e GITHUB_SHA -w /src box tests/linux_install.sh

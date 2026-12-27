@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Полный путь пользователя на Ubuntu. Запускается в CI на временной машине:
+# Полный путь пользователя на Ubuntu и Debian. Запускается в CI на временной машине:
 # на рабочем компьютере сценарий удалил бы установленную программу.
 set -euo pipefail
 [ -n "${CI:-}" ] || { echo "Только для CI"; exit 1; }
+
+# В контейнере Debian мы уже root, а sudo там нет, как и на свежей системе.
+command -v sudo >/dev/null || sudo() { "$@"; }
 
 U=http://127.0.0.1:8787
 SVC=auto-sale-combain
@@ -26,7 +29,8 @@ LAN=https://192.168.77.1:8787
 device() { sudo ip netns exec device curl -ks -m 5 -H 'X-Combain: 1' -H 'Content-Type: application/json' "$@"; }
 
 # Ровно как у пользователя: скрипт приходит через конвейер, программа — с GitHub.
-cat install.sh | sudo bash -s -- --ref "$GITHUB_SHA"
+# PATH без sbin — как после «su» в Debian.
+cat install.sh | sudo env PATH=/usr/local/bin:/usr/bin:/bin bash -s -- --ref "$GITHUB_SHA"
 
 check "служба включена" systemctl is-enabled --quiet $SVC
 check "панель отвечает" waits

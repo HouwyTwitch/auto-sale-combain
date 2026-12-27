@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Установка, обновление и удаление Auto Sale Combain на Ubuntu.
+# Установка, обновление и удаление Auto Sale Combain на Ubuntu и Debian.
 #
 #   curl -fsSL https://raw.githubusercontent.com/HouwyTwitch/auto-sale-combain/main/install.sh | sudo bash
+#
+# В Debian без sudo и curl — из-под root:
+#   wget -qO- https://raw.githubusercontent.com/HouwyTwitch/auto-sale-combain/main/install.sh | bash
 #
 # Ставит программу в /opt и запускает службой systemd под отдельным
 # пользователем без прав входа. Системный Python не используется и не меняется.
 set -euo pipefail
+# В Debian после «su» в PATH нет каталогов sbin, где лежит useradd.
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 REPO="HouwyTwitch/auto-sale-combain"
 NAME="auto-sale-combain"          # служба, пользователь и имена каталогов
@@ -40,18 +45,29 @@ run_logged() { # сообщение команда...
 }
 
 check_system() {
-  [ "$(id -u)" = 0 ] || fail "нужны права администратора. Запустите команду через sudo."
-  [ "$(uname -s)" = Linux ] || fail "этот установщик для Ubuntu. Для Windows используйте install.bat."
+  [ "$(id -u)" = 0 ] || fail "нужны права администратора. Запустите команду через sudo или из-под root (su -)."
+  [ "$(uname -s)" = Linux ] || fail "этот установщик для Ubuntu и Debian. Для Windows используйте install.bat."
   [ -d /run/systemd/system ] || fail "не найден systemd. В WSL включите его в /etc/wsl.conf."
-  local tool
-  for tool in curl tar sha256sum useradd systemctl; do
-    command -v "$tool" >/dev/null || fail "не найдена программа $tool. Выполните: apt install $tool"
-  done
   case "$(uname -m)" in
     x86_64) PY_ARCH=x86_64; PY_SHA=$PY_SHA_x86_64 ;;
     aarch64 | arm64) PY_ARCH=aarch64; PY_SHA=$PY_SHA_aarch64 ;;
     *) fail "процессор $(uname -m) не поддерживается, нужен 64-разрядный x86 или ARM." ;;
   esac
+}
+
+ensure_tools() {
+  local tool missing=()
+  for tool in curl tar; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  [ -s /etc/ssl/certs/ca-certificates.crt ] || missing+=(ca-certificates)
+  if [ ${#missing[@]} -gt 0 ]; then
+    command -v apt-get >/dev/null || fail "не найдены программы: ${missing[*]}. Установите их и повторите."
+    step "Доустанавливаю: ${missing[*]}"
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get -qq update && apt-get -qq install -y --no-install-recommends "${missing[@]}"; } >/dev/null ||
+      fail "не удалось установить: ${missing[*]}. Проверьте интернет и источники apt."
+  fi
 }
 
 fetch_app() { # ref; каталог исходников, если запускают из распакованного проекта
@@ -162,6 +178,7 @@ install_app() {
   check_system
   printf '\n  Auto Sale Combain: установка\n\n'
   umask 022
+  ensure_tools
   STAGE=$(mktemp -d "/opt/.$NAME.XXXXXX")
   trap cleanup EXIT
 
