@@ -46,12 +46,21 @@ function Invoke-Python($exe, [string[]]$arguments, $failure) {
 
 function New-Shortcut($folder) {
     if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { return }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $folder 'Auto Sale Combain.lnk'))
-    $link.TargetPath = Join-Path $Target 'pythonw.exe'
-    $link.Arguments = '"' + (Join-Path $Root 'run.pyw') + '"'
-    $link.WorkingDirectory = $Root
-    $link.IconLocation = Join-Path $PSScriptRoot 'combain.ico'
-    $link.Save()
+    # Shell.Application, а не WScript.Shell: тот не понимает кириллицу на нерусской Windows.
+    $name = 'Auto Sale Combain.lnk'
+    try {
+        New-Item -ItemType File -Force -Path (Join-Path $folder $name) | Out-Null
+        $link = (New-Object -ComObject Shell.Application).NameSpace($folder).ParseName($name).GetLink
+        $link.Path = Join-Path $Target 'pythonw.exe'
+        $link.Arguments = '"' + (Join-Path $Root 'run.pyw') + '"'
+        $link.WorkingDirectory = $Root
+        $link.SetIconLocation((Join-Path $PSScriptRoot 'combain.ico'), 0)
+        $link.Save()
+    }
+    catch {
+        Remove-Item -LiteralPath (Join-Path $folder $name) -ErrorAction SilentlyContinue
+        Write-Host "  Ярлык не создан ($($_.Exception.Message)). Запускайте программу через start.bat." -ForegroundColor Yellow
+    }
 }
 
 try {

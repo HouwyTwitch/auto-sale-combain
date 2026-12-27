@@ -50,7 +50,9 @@ Assert (([regex]::Matches($log, 'Приложение запущено')).Count 
 # Обновление поверх работающей программы.
 cmd /c "`"$dir\install.bat`" /nolaunch"
 Assert ($LASTEXITCODE -eq 0) 'обновление закрывает программу и проходит'
-Assert (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Auto Sale Combain.lnk") 'ярлык создан'
+$desktop = [Environment]::GetFolderPath('Desktop')
+$link = (New-Object -ComObject Shell.Application).NameSpace($desktop).ParseName('Auto Sale Combain.lnk').GetLink
+Assert ($link.Path -eq "$dir\runtime\python\pythonw.exe") "ярлык ведёт на программу: $($link.Path)"
 
 cmd /c "`"$dir\uninstall.bat`" /quiet"
 Assert (-not (Test-Path -LiteralPath "$dir\runtime")) 'программа удалена'
