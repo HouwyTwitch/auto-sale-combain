@@ -9,14 +9,19 @@ if not exist "%~dp0scripts\install.ps1" (
   pause
   exit /b 1
 )
-if /i "%~1"=="/nolaunch" (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -NoLaunch
-  exit /b
-)
+if /i "%~1"=="/nolaunch" goto silent
+
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1"
-if errorlevel 1 (
-  echo.
-  pause
-  exit /b 1
-)
+if errorlevel 1 goto failed
 timeout /t 5 >nul
+exit /b 0
+
+:failed
+echo.
+pause
+exit /b 1
+
+:silent
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -NoLaunch
+if errorlevel 1 exit /b 1
+exit /b 0

@@ -39,7 +39,8 @@ function Remove-Tree($path) {
 function Invoke-Python($exe, [string[]]$arguments, $failure) {
     # Предупреждения в stderr не должны прерывать установку: решает код возврата.
     $ErrorActionPreference = 'Continue'
-    & $exe @arguments 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log -Encoding UTF8
+    # -X utf8: иначе вывод падает, если путь содержит кириллицу.
+    & $exe -X utf8 @arguments 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log -Encoding UTF8
     if ($LASTEXITCODE -ne 0) { throw "$failure Подробности: $Log" }
 }
 
@@ -79,7 +80,7 @@ try {
     $python = Join-Path $Fresh 'python.exe'
     Invoke-Python $python @(
         (Join-Path $PSScriptRoot 'bootstrap_pip.py'), $wheel, 'install',
-        '--require-hashes', '--only-binary', ':all:', '--no-cache-dir', '--disable-pip-version-check',
+        '--require-hashes', '--only-binary', ':all:', '--no-cache-dir', '--progress-bar', 'off', '--disable-pip-version-check',
         '--index-url', 'https://pypi.org/simple',
         '--target', (Join-Path $Fresh 'Lib\site-packages'),
         '-r', (Join-Path $Root 'requirements.lock')
