@@ -130,6 +130,8 @@ function steamStatus(account) {
 
 /* ── вход ───────────────────────────────────────────────────────────────── */
 
+const LINUX_UNLOCK_HINT = "Ключ будет храниться на диске этого компьютера: администратор (root) сможет расшифровать данные. Без этого боты ждут входа в панель после каждой перезагрузки";
+
 function brand() {
   return h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Auto Sale Combain");
 }
@@ -149,7 +151,10 @@ async function showGate() {
   const err = h("div", { class: "note bad hidden", role: "alert" });
   const pass = h("input", { id: "p1", type: "password", required: true, autocomplete: setup ? "new-password" : "current-password", minlength: setup ? 8 : null });
   const again = h("input", { id: "p2", type: "password", required: true, autocomplete: "new-password" });
-  const auto = h("input", { type: "checkbox", checked: true });
+  const auto = h("input", { type: "checkbox", checked: ping.windows });
+  // Код приходит в адресе ссылки от установщика: #code=…
+  const code = ping.code_required && h("input", { id: "code", required: true, autocomplete: "off", spellcheck: "false",
+    value: (location.hash.match(/^#code=([0-9a-f]+)$/) || [])[1] || "" });
   const button = h("button", { class: "btn primary", type: "submit" }, setup ? "Создать панель" : "Войти");
   const fail = (text) => { err.textContent = text; err.classList.remove("hidden"); };
 
@@ -161,7 +166,8 @@ async function showGate() {
       button.disabled = true;
       try {
         await api("POST", setup ? "setup" : "login",
-          { password: pass.value, ...(setup && ping.windows ? { autostart: auto.checked } : {}) });
+          { password: pass.value, ...(setup ? { autostart: auto.checked } : {}), ...(code ? { code: code.value } : {}) });
+        if (code) history.replaceState(null, "", "#/");
         await start();
       } catch (ex) { fail(ex.message); pass.select(); }
       finally { button.disabled = false; }
@@ -171,12 +177,15 @@ async function showGate() {
     setup && h("div", {}, h("h1", {}, "Задайте мастер-пароль"),
       h("p", { class: "muted" }, "Он шифрует все аккаунты и нужен для входа в панель. Восстановить его нельзя, поэтому сохраните пароль в надёжном месте.")),
     err,
+    code && h("div", { class: "field" }, h("label", { for: "code" }, "Код установки"), code,
+      h("span", { class: "hint" }, "Установщик показал его в терминале сервера. Посмотреть снова: sudo cat /var/lib/auto-sale-combain/instance.json")),
     h("div", { class: "field" }, h("label", { for: "p1" }, "Мастер-пароль"), pass,
       setup && h("span", { class: "hint" }, "Не короче 8 символов")),
     setup && h("div", { class: "field" }, h("label", { for: "p2" }, "Повторите пароль"), again),
-    setup && ping.windows && h("label", { class: "check" }, auto,
-      h("span", {}, "Запускать ботов вместе с Windows",
-        h("span", { class: "muted small" }, "Без ввода пароля. Ключ защищён вашей учётной записью Windows"))),
+    setup && h("label", { class: "check" }, auto,
+      h("span", {}, ping.windows ? "Запускать ботов вместе с Windows" : "Запускать ботов после перезагрузки без пароля",
+        h("span", { class: "muted small" }, ping.windows
+          ? "Без ввода пароля. Ключ защищён вашей учётной записью Windows" : LINUX_UNLOCK_HINT))),
     button)));
   pass.focus();
 }
@@ -671,13 +680,13 @@ async function settingsPage(page) {
   if (!s || !page.isConnected) return;
 
   const toggle = (key, title, hint) => h("label", { class: "check" },
-    h("input", { type: "checkbox", checked: s[key], disabled: !s.windows, onchange: (e) => {
+    h("input", { type: "checkbox", checked: s[key], onchange: (e) => {
       const input = e.currentTarget;
       act(input, async () => {
         try { await api("PUT", "settings", { [key]: input.checked }); toast("Сохранено"); }
         catch (ex) { input.checked = !input.checked; throw ex; }
       });
-    } }), h("span", {}, title, h("span", { class: "muted small" }, s.windows ? hint : "Доступно только в Windows")));
+    } }), h("span", {}, title, h("span", { class: "muted small" }, hint)));
 
   const fields = fieldGroup([
     { key: "port", label: "Порт панели", type: "number", min: 1024, max: 65535, hint: "Применится после перезапуска программы" },
@@ -696,8 +705,16 @@ async function settingsPage(page) {
 
   page.append(
     h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Запуск")), h("div", { class: "body stack" },
-      toggle("autostart", "Запускать программу вместе с Windows", "В фоне, без открытия браузера"),
-      toggle("auto_unlock", "Запускать ботов без ввода мастер-пароля", "Ключ защищён учётной записью Windows. Для входа в панель пароль всё равно нужен"))),
+      s.windows && toggle("autostart", "Запускать программу вместе с Windows", "В фоне, без открытия браузера"),
+      toggle("auto_unlock", "Запускать ботов без ввода мастер-пароля", s.windows
+        ? "Ключ защищён учётной записью Windows. Для входа в панель пароль всё равно нужен" : LINUX_UNLOCK_HINT))),
+    s.lan_supported && h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Доступ")), h("div", { class: "body stack" },
+      toggle("lan", "Открывать панель из локальной сети",
+        "Только для устройств вашей сети, по HTTPS. Из интернета панель недоступна в любом случае"),
+      s.lan && (s.lan_urls.length
+        ? h("div", {}, h("p", {}, "Адрес для других устройств: ", s.lan_urls.map((u) => [h("b", {}, u), " "])),
+          h("p", { class: "muted small clamp-wide" }, "Отпечаток сертификата SHA-256: " + s.lan_fingerprint))
+        : h("p", { class: "muted" }, "Локальная сеть не найдена: у компьютера нет частного адреса. На сервере в интернете используйте SSH-туннель.")))),
     h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Панель")),
       h("form", { class: "body stack", novalidate: true, onsubmit: submit(async () => {
         fields.views.forEach((v) => v.error(""));
@@ -719,7 +736,9 @@ async function settingsPage(page) {
       h("div", { class: "actions" }, h("a", { class: "btn", href: "/api/backup", download: "" }, "Скачать резервную копию"),
         h("button", { class: "btn danger", type: "button", onclick: async (e) => {
           const button = e.currentTarget;
-          if (!(await confirmDialog("Закрыть программу?", "Все боты остановятся. Чтобы запустить их снова, откройте программу с рабочего стола.", "Закрыть", true))) return;
+          if (!(await confirmDialog("Закрыть программу?", s.windows
+            ? "Все боты остановятся. Чтобы запустить их снова, откройте программу с рабочего стола."
+            : "Все боты остановятся. Чтобы запустить их снова, выполните: sudo systemctl start auto-sale-combain", "Закрыть", true))) return;
           act(button, async () => {
             await api("POST", "shutdown", {});
             resetPage();

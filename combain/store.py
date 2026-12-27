@@ -5,13 +5,15 @@
   * случайный ключ данных (DEK, 256 бит) шифрует аккаунты и сессии (AES-256-GCM);
   * DEK хранится зашифрованным ключом из мастер-пароля (scrypt);
   * при включённом автоматическом запуске рядом лежит вторая копия DEK,
-    защищённая Windows DPAPI: её расшифрует только тот же пользователь Windows.
+    защищённая Windows DPAPI (расшифрует только тот же пользователь Windows)
+    или, в Linux, ключом из файла с доступом только для пользователя программы.
 
 Мастер-пароль нигде не сохраняется и не восстанавливается.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sqlite3
@@ -33,6 +35,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "port": 8787,
     "session_hours": 12,
     "log_level": "INFO",
+    # Начальное значение задаёт установщик (служба Ubuntu), дальше — настройки панели.
+    "lan": os.environ.get("COMBAIN_LAN") == "1",
 }
 
 # Сделка завершена — её состояние больше не отслеживается.
@@ -88,6 +92,8 @@ class Store:
                 PRIMARY KEY (account_id, market, ext_id)
             );
             CREATE INDEX IF NOT EXISTS deals_updated ON deals (updated DESC);
+            -- имя ключа в версии 1.0.0
+            UPDATE meta SET key='dek_auto' WHERE key='dek_dpapi';
             """
         )
 
@@ -119,7 +125,7 @@ class Store:
 
     @property
     def auto_unlock(self) -> bool:
-        return self._meta("dek_dpapi") is not None
+        return self._meta("dek_auto") is not None
 
     @property
     def salt(self) -> bytes:
@@ -148,20 +154,47 @@ class Store:
         except (InvalidTag, ValueError):
             raise WrongPassword from None
 
+    @property
+    def _unlock_file(self) -> Path:
+        return self.path.with_name("unlock.key")
+
     def try_auto_unlock(self) -> bool:
-        blob = self._meta("dek_dpapi")
-        if not blob or not winapi.IS_WINDOWS:
+        blob = self._meta("dek_auto")
+        if not blob:
             return False
-        dek = winapi.unprotect(blob)
+        if winapi.IS_WINDOWS:
+            dek = winapi.unprotect(blob)
+        else:
+            try:
+                dek = _open(self._unlock_file.read_bytes(), blob, "dek_auto")
+            except (InvalidTag, ValueError):
+                raise OSError(errno.EINVAL, "файл unlock.key не подходит к этой базе") from None
         if len(dek) != 32:
             return False
         self._dek = dek
         return True
 
     def set_auto_unlock(self, enabled: bool) -> None:
-        if enabled and not winapi.IS_WINDOWS:
-            raise OSError("Автоматический запуск доступен только в Windows")
-        self._set_meta("dek_dpapi", winapi.protect(self._key()) if enabled else None)
+        """
+        Разрешить запуск без пароля.
+
+        В Windows ключ защищает DPAPI. В Linux её аналога для служб нет: ключ
+        лежит в отдельном файле, который может прочитать только пользователь
+        программы. База без этого файла по-прежнему не расшифровывается.
+        """
+        blob = None
+        if enabled and winapi.IS_WINDOWS:
+            blob = winapi.protect(self._key())
+        elif enabled:
+            key = os.urandom(32)
+            blob = _seal(key, self._key(), "dek_auto")
+            self._unlock_file.unlink(missing_ok=True)
+            fd = os.open(self._unlock_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(key)
+        self._set_meta("dek_auto", blob)
+        if not enabled:
+            self._unlock_file.unlink(missing_ok=True)
 
     def change_password(self, old_kek: bytes, new_kek: bytes, new_salt: bytes) -> None:
         self.unlock(old_kek)
@@ -300,7 +333,7 @@ class Store:
             try:
                 self._db.backup(dst)
                 # Копия ключа для этого ПК на другом компьютере бесполезна.
-                dst.execute("DELETE FROM meta WHERE key='dek_dpapi'")
+                dst.execute("DELETE FROM meta WHERE key='dek_auto'")
                 dst.commit()
                 dst.execute("PRAGMA journal_mode=DELETE")
             finally:

@@ -19,6 +19,7 @@ from pathlib import Path
 from aiohttp import web
 
 from . import APP_ID, APP_NAME, __version__, logs, winapi
+from .lan import LanAccess
 from .paths import data_dir
 from .runtime import Manager
 from .store import Store
@@ -132,8 +133,18 @@ async def _serve(open_browser: bool) -> None:
     await runner.setup()
     await web.SockSite(runner, sock).start()
 
+    panel.lan = LanAccess(runner, base, port)
+    if store.settings()["lan"]:
+        try:
+            await panel.lan.set_enabled(True)
+        except Exception as exc:
+            log.error("Доступ из локальной сети не включён: %s", exc)
+
     instance = base / "instance.json"
-    instance.write_text(json.dumps({"port": port, "token": panel.stop_token}), "utf-8")
+    info = {"port": port, "token": panel.stop_token, "lan": panel.lan.urls, "fingerprint": panel.lan.fingerprint}
+    if not store.initialized:
+        info["setup_code"] = panel.setup_code
+    instance.write_text(json.dumps(info), "utf-8")
     if sys.platform != "win32":
         os.chmod(instance, 0o600)
     log.info("Панель: http://%s:%d", HOST, port)
@@ -158,6 +169,7 @@ async def _serve(open_browser: bool) -> None:
                 pass
         log.info("Останавливаю…")
     finally:
+        await panel.lan.set_enabled(False)
         await manager.shutdown()
         await runner.cleanup()
         instance.unlink(missing_ok=True)
@@ -178,7 +190,7 @@ def main() -> int:
     if not lock.acquire():
         info = _wait_instance(15)
         if not info:
-            winapi.error_box("Программа уже запущена, но панель не отвечает. Выполните stop.bat и запустите снова.")
+            winapi.error_box("Программа уже запущена, но панель не отвечает. Остановите её и запустите снова.")
             return 1
         if not args.background:
             webbrowser.open(f"http://{HOST}:{info['port']}/")
