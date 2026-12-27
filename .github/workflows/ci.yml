@@ -34,3 +34,16 @@ jobs:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows_install.ps1
+
+  ubuntu-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - run: shellcheck install.sh tests/ubuntu_install.sh
+      - run: tests/ubuntu_install.sh

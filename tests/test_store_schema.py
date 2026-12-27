@@ -1,4 +1,5 @@
 import sqlite3
+import sys
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -28,6 +29,32 @@ def test_unlock_and_password_change(db, tmp_path):
     other.unlock(derive_key("new-pass", other.salt))
     assert other.accounts()[0]["password"] == "steam-pass-1"
     other.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="в Windows ключ защищает DPAPI")
+def test_linux_auto_unlock_needs_key_file(db, tmp_path):
+    db.save_account(make_account())
+    db.set_auto_unlock(True)
+    key = tmp_path / "unlock.key"
+    assert key.stat().st_mode & 0o777 == 0o600
+    again = Store(tmp_path / "t.db")
+    assert again.try_auto_unlock() and len(again.accounts()) == 1
+    again.close()
+    good = key.read_bytes()
+    key.write_bytes(b"x" * 32)
+    broken = Store(tmp_path / "t.db")
+    with pytest.raises(OSError):
+        broken.try_auto_unlock()
+    assert broken.locked
+    broken.close()
+    key.write_bytes(good)
+    # В резервную копию этот способ входа не попадает.
+    (tmp_path / "copy.db").write_bytes(db.backup())
+    copy = Store(tmp_path / "copy.db")
+    assert not copy.auto_unlock and not copy.try_auto_unlock()
+    copy.close()
+    db.set_auto_unlock(False)
+    assert not key.exists() and not db.auto_unlock
 
 
 def test_records_cannot_be_swapped(db, tmp_path):

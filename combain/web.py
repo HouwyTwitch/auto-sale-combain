@@ -199,9 +199,10 @@ class Panel:
             salt = os.urandom(16)
             kek = await asyncio.to_thread(derive_key, password, salt)
             self._store.initialize(kek, salt)
-        if winapi.IS_WINDOWS and body.get("autostart"):
+        if body.get("autostart"):
             self._store.set_auto_unlock(True)
-            winapi.set_autostart(True)
+            if winapi.IS_WINDOWS:
+                winapi.set_autostart(True)
         self._manager.start()
         return self._open_session()
 

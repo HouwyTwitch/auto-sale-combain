@@ -178,7 +178,7 @@ def main() -> int:
     if not lock.acquire():
         info = _wait_instance(15)
         if not info:
-            winapi.error_box("Программа уже запущена, но панель не отвечает. Выполните stop.bat и запустите снова.")
+            winapi.error_box("Программа уже запущена, но панель не отвечает. Остановите её и запустите снова.")
             return 1
         if not args.background:
             webbrowser.open(f"http://{HOST}:{info['port']}/")
