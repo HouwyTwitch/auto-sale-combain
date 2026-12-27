@@ -209,6 +209,27 @@ async def test_csmoney_lost_steam_response(ctx, db):
     assert c.steam.sent == 1 and cm.reported == ["1001"] and status(db, 77) == "confirmed"
 
 
+async def test_csmoney_expired_session_codes():
+    """Ответы реального API без сессии: 401 или 400 с кодом 6."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from combain.markets.csmoney.client import CsMoneyClient, CsMoneyError, SessionExpiredError
+
+    async def answer(request):
+        status, code = map(int, request.path.strip("/").split("/"))
+        return web.json_response({"errors": [{"code": code}]}, status=status)
+
+    app = web.Application()
+    app.router.add_get("/{s}/{c}", answer)
+    client = CsMoneyClient({}, Health())
+    async with TestServer(app) as srv:
+        for path, error in (("/400/6", SessionExpiredError), ("/401/0", SessionExpiredError), ("/400/7", CsMoneyError)):
+            with pytest.raises(error):
+                await client._get(str(srv.make_url(path)), {})
+    client.close()
+
+
 # ── Buff ──────────────────────────────────────────────────────────────────────
 
 class FakeBuff:

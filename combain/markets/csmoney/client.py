@@ -42,6 +42,16 @@ def _ext_headers(extra: Optional[dict] = None) -> dict:
     )
 
 
+def _is_unauthorized(resp: Response) -> bool:
+    """Part of the API answers HTTP 400 with error code 6 instead of 401."""
+    if resp.status_code != 400:
+        return False
+    try:
+        return any(e.get("code") == 6 for e in resp.json().get("errors") or [])
+    except (ValueError, AttributeError):
+        return False
+
+
 class CsMoneyClient:
     def __init__(self, cookies: dict, health: Health, proxy: str = ""):
         # Отпечаток TLS и заголовки как у Chrome: иначе запросы отсеивает Cloudflare.
@@ -60,7 +70,7 @@ class CsMoneyClient:
         try:
             resp = await asyncio.to_thread(
                 self._http.request, method, url, headers=headers, cookies=self._cookies, **kwargs)
-            if resp.status_code in (401, 403):
+            if resp.status_code in (401, 403) or _is_unauthorized(resp):
                 raise SessionExpiredError(f"CS.Money: сессия отклонена (HTTP {resp.status_code})")
             if resp.status_code == 429:
                 raise RateLimitedError("CS.Money: слишком много запросов")
