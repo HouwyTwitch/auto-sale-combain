@@ -152,6 +152,9 @@ async function showGate() {
   const pass = h("input", { id: "p1", type: "password", required: true, autocomplete: setup ? "new-password" : "current-password", minlength: setup ? 8 : null });
   const again = h("input", { id: "p2", type: "password", required: true, autocomplete: "new-password" });
   const auto = h("input", { type: "checkbox", checked: ping.windows });
+  // Код приходит в адресе ссылки от установщика: #code=…
+  const code = ping.code_required && h("input", { id: "code", required: true, autocomplete: "off", spellcheck: "false",
+    value: (location.hash.match(/^#code=([0-9a-f]+)$/) || [])[1] || "" });
   const button = h("button", { class: "btn primary", type: "submit" }, setup ? "Создать панель" : "Войти");
   const fail = (text) => { err.textContent = text; err.classList.remove("hidden"); };
 
@@ -163,7 +166,8 @@ async function showGate() {
       button.disabled = true;
       try {
         await api("POST", setup ? "setup" : "login",
-          { password: pass.value, ...(setup ? { autostart: auto.checked } : {}) });
+          { password: pass.value, ...(setup ? { autostart: auto.checked } : {}), ...(code ? { code: code.value } : {}) });
+        if (code) history.replaceState(null, "", "#/");
         await start();
       } catch (ex) { fail(ex.message); pass.select(); }
       finally { button.disabled = false; }
@@ -173,6 +177,8 @@ async function showGate() {
     setup && h("div", {}, h("h1", {}, "Задайте мастер-пароль"),
       h("p", { class: "muted" }, "Он шифрует все аккаунты и нужен для входа в панель. Восстановить его нельзя, поэтому сохраните пароль в надёжном месте.")),
     err,
+    code && h("div", { class: "field" }, h("label", { for: "code" }, "Код установки"), code,
+      h("span", { class: "hint" }, "Установщик показал его в терминале сервера. Посмотреть снова: sudo cat /var/lib/auto-sale-combain/instance.json")),
     h("div", { class: "field" }, h("label", { for: "p1" }, "Мастер-пароль"), pass,
       setup && h("span", { class: "hint" }, "Не короче 8 символов")),
     setup && h("div", { class: "field" }, h("label", { for: "p2" }, "Повторите пароль"), again),
@@ -702,6 +708,13 @@ async function settingsPage(page) {
       s.windows && toggle("autostart", "Запускать программу вместе с Windows", "В фоне, без открытия браузера"),
       toggle("auto_unlock", "Запускать ботов без ввода мастер-пароля", s.windows
         ? "Ключ защищён учётной записью Windows. Для входа в панель пароль всё равно нужен" : LINUX_UNLOCK_HINT))),
+    s.lan_supported && h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Доступ")), h("div", { class: "body stack" },
+      toggle("lan", "Открывать панель из локальной сети",
+        "Только для устройств вашей сети, по HTTPS. Из интернета панель недоступна в любом случае"),
+      s.lan && (s.lan_urls.length
+        ? h("div", {}, h("p", {}, "Адрес для других устройств: ", s.lan_urls.map((u) => [h("b", {}, u), " "])),
+          h("p", { class: "muted small clamp-wide" }, "Отпечаток сертификата SHA-256: " + s.lan_fingerprint))
+        : h("p", { class: "muted" }, "Локальная сеть не найдена: у компьютера нет частного адреса. На сервере в интернете используйте SSH-туннель.")))),
     h("section", { class: "panel" }, h("header", {}, h("h2", {}, "Панель")),
       h("form", { class: "body stack", novalidate: true, onsubmit: submit(async () => {
         fields.views.forEach((v) => v.error(""));

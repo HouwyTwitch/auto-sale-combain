@@ -1,5 +1,5 @@
 """
-Веб-панель. Слушает только 127.0.0.1.
+Веб-панель. Слушает 127.0.0.1 и, если разрешено, адреса локальной сети (lan.py).
 
 Защита от запросов с посторонних сайтов, открытых в том же браузере:
   * проверка Host — против DNS rebinding;
@@ -22,6 +22,8 @@ from importlib.resources import files
 from aiohttp import web
 
 from . import APP_ID, __version__, schema, winapi
+from .lan import SUPPORTED as LAN_SUPPORTED
+from .lan import LanAccess, lan_hostnames
 from .logs import LogBuffer, set_level
 from .paths import data_dir
 from .runtime import Manager
@@ -66,12 +68,18 @@ class Panel:
         self._store = store
         self._manager = manager
         self._logs = logs
+        self._port = port
         self._hosts = {f"{HOST}:{port}", f"localhost:{port}"}
+        self.lan: LanAccess | None = None
         self._request_stop = request_stop
         self._sessions: dict[str, float] = {}
         self._auth_lock = asyncio.Lock()
-        self._auth_failures = 0
-        self._auth_blocked_until = 0.0
+        # Неудачные входы считаются по адресам: устройство в сети, подбирающее
+        # пароль, не блокирует вход владельцу. {адрес: (ошибок, заблокирован до)}
+        self._auth_failures: dict[str, tuple[int, float]] = {}
+        # Первую настройку из локальной сети разрешает только код, который
+        # установщик показывает владельцу.
+        self.setup_code = secrets.token_hex(5)
         # Разрешает stop.bat остановить программу без пароля: токен лежит
         # в каталоге данных, доступном только текущему пользователю.
         self.stop_token = secrets.token_urlsafe(32)
@@ -125,10 +133,16 @@ class Panel:
         return response
 
     def _check_request(self, request: web.Request) -> None:
-        if request.headers.get("Host", "").lower() not in self._hosts:
+        hosts, scheme = self._hosts, "http"
+        if not self._is_local(request):
+            local, peer = request.transport.get_extra_info("sockname")[0], request.remote or ""
+            if not self.lan or not self.lan.allows(local, peer):
+                raise ApiError(403, "Доступ только из локальной сети")
+            hosts, scheme = {f"{h}:{self._port}" for h in (local, *lan_hostnames())}, "https"
+        if request.headers.get("Host", "").lower() not in hosts:
             raise ApiError(403, "Недопустимый адрес")
         origin = request.headers.get("Origin")
-        if origin is not None and origin.lower() not in {f"http://{h}" for h in self._hosts}:
+        if origin is not None and origin.lower() not in {f"{scheme}://{h}" for h in hosts}:
             raise ApiError(403, "Запрос с постороннего сайта отклонён")
         if not request.path.startswith("/api/"):
             return
@@ -143,35 +157,48 @@ class Panel:
             raise ApiError(401, "Войдите в панель")
         self._sessions[token] = now + self._session_seconds()
 
+    @staticmethod
+    def _is_local(request: web.Request) -> bool:
+        """Соединение с этого же компьютера (или через SSH-туннель)."""
+        if request.transport is None:
+            raise ApiError(400, "Соединение закрыто")
+        return request.transport.get_extra_info("sockname")[0] == HOST
+
     def _session_seconds(self) -> float:
         return float(self._store.settings()["session_hours"]) * 3600
 
-    def _open_session(self) -> web.Response:
+    def _open_session(self, request: web.Request) -> web.Response:
         now = time.monotonic()
         self._sessions = {t: exp for t, exp in self._sessions.items() if exp > now}
         token = secrets.token_urlsafe(32)
         self._sessions[token] = now + self._session_seconds()
         response = web.json_response({"ok": True})
-        response.set_cookie(_COOKIE, token, httponly=True, samesite="Strict", path="/")
+        response.set_cookie(_COOKIE, token, httponly=True, samesite="Strict", path="/", secure=request.secure)
         return response
 
-    async def _verify_password(self, password: str) -> bytes:
-        """Проверка с защитой от перебора: после 5 ошибок — растущая пауза."""
+    def _check_blocked(self, peer: str) -> None:
+        wait = self._auth_failures.get(peer, (0, 0.0))[1] - time.monotonic()
+        if wait > 0:
+            raise ApiError(429, f"Слишком много попыток. Повторите через {int(wait) + 1} сек")
+
+    def _note_failure(self, peer: str) -> None:
+        """После 5 ошибок с одного адреса — растущая пауза."""
+        count = self._auth_failures.get(peer, (0, 0.0))[0] + 1
+        pause = min(30 * 2 ** (count - 5), 900) if count >= 5 else 0
+        self._auth_failures[peer] = (count, time.monotonic() + pause)
+        log.warning("Неверный пароль или код панели с %s, попытка %d", peer, count)
+
+    async def _verify_password(self, request: web.Request, password: str) -> bytes:
+        peer = request.remote or ""
         async with self._auth_lock:
-            wait = self._auth_blocked_until - time.monotonic()
-            if wait > 0:
-                raise ApiError(429, f"Слишком много попыток. Повторите через {int(wait) + 1} сек")
+            self._check_blocked(peer)
             kek = await asyncio.to_thread(derive_key, password, self._store.salt)
             try:
                 self._store.unlock(kek)
             except WrongPassword:
-                self._auth_failures += 1
-                if self._auth_failures >= 5:
-                    pause = min(30 * 2 ** (self._auth_failures - 5), 900)
-                    self._auth_blocked_until = time.monotonic() + pause
-                log.warning("Неверный пароль панели, попытка %d", self._auth_failures)
+                self._note_failure(peer)
                 raise ApiError(403, "Неверный пароль") from None
-            self._auth_failures = 0
+            self._auth_failures.pop(peer, None)
             return kek
 
     # ── вход ──────────────────────────────────────────────────────────────────
@@ -188,6 +215,7 @@ class Panel:
             "initialized": self._store.initialized,
             "authorized": self._sessions.get(token, 0) > time.monotonic() and not self._store.locked,
             "windows": winapi.IS_WINDOWS,
+            "code_required": not self._store.initialized and not self._is_local(request),
         })
 
     async def _setup(self, request: web.Request) -> web.Response:
@@ -196,6 +224,13 @@ class Panel:
         async with self._auth_lock:
             if self._store.initialized:
                 raise ApiError(409, "Панель уже настроена")
+            if not self._is_local(request):
+                peer = request.remote or ""
+                self._check_blocked(peer)
+                code = str(body.get("code") or "").strip().lower()
+                if not secrets.compare_digest(code.encode(), self.setup_code.encode()):
+                    self._note_failure(peer)
+                    raise ApiError(403, "Неверный код установки")
             salt = os.urandom(16)
             kek = await asyncio.to_thread(derive_key, password, salt)
             self._store.initialize(kek, salt)
@@ -204,14 +239,14 @@ class Panel:
             if winapi.IS_WINDOWS:
                 winapi.set_autostart(True)
         self._manager.start()
-        return self._open_session()
+        return self._open_session(request)
 
     async def _login(self, request: web.Request) -> web.Response:
         if not self._store.initialized:
             raise ApiError(409, "Сначала задайте мастер-пароль")
-        await self._verify_password(_text(await _json(request), "password"))
+        await self._verify_password(request, _text(await _json(request), "password"))
         self._manager.start()
-        return self._open_session()
+        return self._open_session(request)
 
     async def _logout(self, request: web.Request) -> web.Response:
         self._sessions.pop(request.cookies.get(_COOKIE, ""), None)
@@ -310,6 +345,9 @@ class Panel:
             "autostart": winapi.autostart_enabled(),
             "auto_unlock": self._store.auto_unlock,
             "windows": winapi.IS_WINDOWS,
+            "lan_supported": LAN_SUPPORTED,
+            "lan_urls": self.lan.urls if self.lan else [],
+            "lan_fingerprint": self.lan.fingerprint if self.lan else "",
             "data_dir": str(data_dir()),
             "version": __version__,
         })
@@ -336,20 +374,31 @@ class Panel:
                 winapi.set_autostart(body["autostart"])
         except OSError as exc:
             raise ApiError(400, exc.strerror or str(exc)) from exc
+        if isinstance(body.get("lan"), bool) and LAN_SUPPORTED:
+            values["lan"] = body["lan"]
         self._store.save_settings(values)
+        if "lan" in values and self.lan:
+            # После ответа: выключение может закрыть и это соединение.
+            asyncio.get_running_loop().call_later(0.3, self._apply_lan, values["lan"])
         if "log_level" in values:
             set_level(values["log_level"])
         return await self._get_settings(request)
 
+    def _apply_lan(self, enabled: bool) -> None:
+        task = asyncio.ensure_future(self.lan.set_enabled(enabled))
+        self._lan_task = task  # ссылка, чтобы задачу не собрал сборщик мусора
+        task.add_done_callback(
+            lambda t: t.exception() and log.error("Доступ из локальной сети: %s", t.exception()))
+
     async def _password(self, request: web.Request) -> web.Response:
         body = await _json(request)
         new = _new_password(body.get("new"))
-        old_kek = await self._verify_password(_text(body, "current"))
+        old_kek = await self._verify_password(request, _text(body, "current"))
         salt = os.urandom(16)
         self._store.change_password(old_kek, await asyncio.to_thread(derive_key, new, salt), salt)
         self._sessions.clear()
         log.info("Мастер-пароль изменён")
-        return self._open_session()
+        return self._open_session(request)
 
     async def _backup(self, _: web.Request) -> web.Response:
         name = time.strftime("combain-backup-%Y-%m-%d.db")
@@ -361,7 +410,7 @@ class Panel:
         return web.json_response({"ok": True})
 
     async def _shutdown_token(self, request: web.Request) -> web.Response:
-        if not secrets.compare_digest(_text(await _json(request), "token").encode(), self.stop_token.encode()):
+        if not self._is_local(request) or not secrets.compare_digest(_text(await _json(request), "token").encode(), self.stop_token.encode()):
             raise ApiError(403, "Запрос отклонён")
         self._request_stop()
         return web.json_response({"ok": True})

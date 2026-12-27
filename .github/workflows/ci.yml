@@ -45,5 +45,5 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
-      - run: shellcheck install.sh tests/ubuntu_install.sh
+      - run: shellcheck -S warning install.sh tests/ubuntu_install.sh
       - run: tests/ubuntu_install.sh

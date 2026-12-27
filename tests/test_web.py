@@ -99,6 +99,43 @@ async def test_password_change_and_stop_token(client):
     assert r.status == 200 and client.stop.is_set()
 
 
+class _Lan:
+    """Панель считает тестовое соединение пришедшим из локальной сети."""
+    urls, fingerprint = [], ""
+
+    def __init__(self, allowed): self.allowed = allowed
+    def allows(self, local, peer): return self.allowed
+
+
+@pytest.fixture
+def from_lan(client, monkeypatch):
+    monkeypatch.setattr(type(client.panel), "_is_local", staticmethod(lambda r: False))
+    client.panel._port = client.server.port
+    client.panel.lan = _Lan(True)
+    return client
+
+
+async def test_lan_setup_needs_code(from_lan):
+    c, body = from_lan, {"password": "master-pass"}
+    assert (await (await c.get("/api/ping")).json())["code_required"] is True
+    assert (await c.post("/api/setup", json=body, headers=H)).status == 403
+    assert (await c.post("/api/setup", json={**body, "code": "0000000000"}, headers=H)).status == 403
+    # Токен остановки по сети не принимается.
+    r = await c.post("/api/shutdown-token", json={"token": c.panel.stop_token}, headers=H)
+    assert r.status == 403 and not c.stop.is_set()
+    r = await c.post("/api/setup", json={**body, "code": c.panel.setup_code}, headers=H)
+    assert r.status == 200
+
+
+async def test_lan_rejects_outsiders_and_foreign_hosts(from_lan):
+    assert (await from_lan.get("/api/ping", headers={"Host": "evil.example"})).status == 403
+    # По сети панель работает только через https.
+    assert (await from_lan.get("/api/ping", headers={"Origin": from_lan.url})).status == 403
+    from_lan.panel.lan = _Lan(False)
+    for path in ("/", "/api/ping"):
+        assert (await from_lan.get(path)).status == 403
+
+
 async def test_settings_validation(client):
     await setup(client)
     assert (await client.put("/api/settings", json={"port": 80}, headers=H)).status == 422

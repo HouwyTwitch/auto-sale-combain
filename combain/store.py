@@ -35,6 +35,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "port": 8787,
     "session_hours": 12,
     "log_level": "INFO",
+    # Начальное значение задаёт установщик (служба Ubuntu), дальше — настройки панели.
+    "lan": os.environ.get("COMBAIN_LAN") == "1",
 }
 
 # Сделка завершена — её состояние больше не отслеживается.

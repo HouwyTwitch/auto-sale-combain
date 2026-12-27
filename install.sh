@@ -89,7 +89,7 @@ After=network-online.target
 [Service]
 User=$NAME
 Group=$NAME
-Environment=COMBAIN_DATA_DIR=$DATA PYTHONUTF8=1
+Environment=COMBAIN_DATA_DIR=$DATA COMBAIN_LAN=1 PYTHONUTF8=1
 ExecStart=$PREFIX/python/bin/python3 $PREFIX/app/run.pyw --background
 StateDirectory=$NAME
 StateDirectoryMode=0700
@@ -185,19 +185,36 @@ install_app() {
     useradd --system --user-group --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin "$NAME"
   activate
 
-  local port; port=$(panel_port)
-  cat <<DONE
+  show_access
+}
 
-  Готово. Программа запущена и будет стартовать вместе с системой.
+instance_value() { # ключ
+  "$PREFIX/python/bin/python3" -I -c 'import json, sys
+value = json.load(open(sys.argv[1])).get(sys.argv[2]) or ""
+print(value if isinstance(value, (str, int)) else "\n".join(value))' "$DATA/instance.json" "$1"
+}
 
-  Панель на этом компьютере:  http://127.0.0.1:$port
+show_access() {
+  local port code urls url suffix=""
+  port=$(instance_value port); code=$(instance_value setup_code); urls=$(instance_value lan)
+  [ -z "$code" ] || suffix="/#code=$code"
 
-  Если это удалённый сервер, выполните на своём компьютере
-  и откройте тот же адрес в браузере:
-    ssh -N -L $port:127.0.0.1:$port ${SUDO_USER:-root}@$(hostname -I 2>/dev/null | awk '{print $1}')
-
-  Откройте панель сейчас и задайте мастер-пароль.
-DONE
+  printf '\n  Готово. Программа запущена и будет стартовать вместе с системой.\n\n'
+  printf '  На этом компьютере:     http://127.0.0.1:%s\n' "$port"
+  if [ -n "$urls" ]; then
+    for url in $urls; do printf '  Из локальной сети:      %s%s\n' "$url" "$suffix"; done
+    printf '\n  Браузер один раз предупредит о сертификате: он создан этим сервером.\n'
+    printf '  Отпечаток SHA-256 для сверки:\n  %s\n' "$(instance_value fingerprint)"
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep '^Status: active' >/dev/null; then
+      printf '\n  Включён файрвол ufw. Чтобы открыть панель для локальной сети, выполните:\n'
+      printf '    sudo ufw allow from <ваша подсеть, например 192.168.1.0/24> to any port %s proto tcp\n' "$port"
+    fi
+  else
+    printf '\n  Локальная сеть не найдена. Если это сервер в интернете, выполните на своём\n'
+    printf '  компьютере команду ниже и откройте там http://127.0.0.1:%s\n' "$port"
+    printf '    ssh -N -L %s:127.0.0.1:%s %s@адрес-сервера\n' "$port" "$port" "${SUDO_USER:-root}"
+  fi
+  [ -z "$code" ] || printf '\n  Откройте панель и задайте мастер-пароль. Код установки: %s\n' "$code"
 }
 
 uninstall_app() {
